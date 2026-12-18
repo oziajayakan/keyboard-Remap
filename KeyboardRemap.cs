@@ -48,18 +48,44 @@ namespace KeyboardRemapApp
         private static IntPtr _hookID = IntPtr.Zero;
         private static IntPtr _mouseHookID = IntPtr.Zero;
 
+        // Settings
         private static bool _soundEnabled = true;
-        private static byte[] _keyWav;
-        private static byte[] _mouseWav;
-        private static GCHandle _keyWavHandle;
-        private static GCHandle _mouseWavHandle;
+        private static int _volume = 80; // 0 - 100
+        private static bool _remapCapsToCtrl = true;
+        private static bool _remapAltC = true;
+        private static bool _remapAltV = true;
+        private static bool _remapCtrlAltCV = true;
+        private static bool _remapWinAltV = true;
 
+        private static readonly string ConfigDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KeyboardRemap");
+        private static readonly string ConfigPath = Path.Combine(ConfigDir, "config.ini");
+
+        // Audio buffers
+        private static byte[][] _rawKeyWavs = new byte[4][];
+        private static byte[] _rawMouseLeftWav;
+        private static byte[] _rawMouseRightWav;
+
+        private static byte[][] _scaledKeyWavs = new byte[4][];
+        private static byte[] _scaledMouseLeftWav;
+        private static byte[] _scaledMouseRightWav;
+
+        private static GCHandle[] _keyHandles = new GCHandle[4];
+        private static GCHandle _mouseLeftHandle;
+        private static GCHandle _mouseRightHandle;
+        private static readonly Random _rng = new Random();
+        private static int _lastKeyIdx = -1;
+
+        // Key states
         private static bool _lAltDown = false;
         private static bool _rAltDown = false;
         private static bool _lWinDown = false;
         private static bool _rWinDown = false;
         private static bool _capsDown = false;
         private static bool _altConsumed = false;
+
+        private static Form _settingsForm = null;
+        private static ToolStripMenuItem _traySoundItem = null;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct KBDLLHOOKSTRUCT
@@ -96,41 +122,46 @@ namespace KeyboardRemapApp
         [DllImport("winmm.dll", SetLastError = true)]
         private static extern bool PlaySound(IntPtr pszSound, IntPtr hmod, uint fdwSound);
 
-        private static byte[] BuildClickWav(int durationMs, double baseFreq, double decay, double volume)
+        private static void LoadConfig()
         {
-            int sampleRate = 22050;
-            int numSamples = (sampleRate * durationMs) / 1000;
-            int dataSize = numSamples * 2;
-            using (MemoryStream ms = new MemoryStream(44 + dataSize))
-            using (BinaryWriter bw = new BinaryWriter(ms))
+            try
             {
-                bw.Write(new char[] { 'R', 'I', 'F', 'F' });
-                bw.Write(36 + dataSize);
-                bw.Write(new char[] { 'W', 'A', 'V', 'E' });
-                bw.Write(new char[] { 'f', 'm', 't', ' ' });
-                bw.Write(16);
-                bw.Write((short)1);
-                bw.Write((short)1);
-                bw.Write(sampleRate);
-                bw.Write(sampleRate * 2);
-                bw.Write((short)2);
-                bw.Write((short)16);
-                bw.Write(new char[] { 'd', 'a', 't', 'a' });
-                bw.Write(dataSize);
-
-                Random rng = new Random(42);
-                for (int i = 0; i < numSamples; i++)
+                if (!File.Exists(ConfigPath)) return;
+                foreach (string line in File.ReadAllLines(ConfigPath))
                 {
-                    double t = (double)i / sampleRate;
-                    double env = Math.Exp(-decay * t);
-                    double tone = Math.Sin(2.0 * Math.PI * baseFreq * t);
-                    double noise = (rng.NextDouble() * 2.0 - 1.0) * 0.35;
-                    double sample = (tone * 0.65 + noise) * env * volume;
-                    short s = (short)Math.Max(-32767, Math.Min(32767, sample * 32767.0));
-                    bw.Write(s);
+                    int idx = line.IndexOf('=');
+                    if (idx <= 0) continue;
+                    string k = line.Substring(0, idx).Trim();
+                    string v = line.Substring(idx + 1).Trim();
+                    if (k == "SoundEnabled") bool.TryParse(v, out _soundEnabled);
+                    else if (k == "Volume") { int vol; if (int.TryParse(v, out vol)) _volume = Math.Max(0, Math.Min(100, vol)); }
+                    else if (k == "RemapCapsToCtrl") bool.TryParse(v, out _remapCapsToCtrl);
+                    else if (k == "RemapAltC") bool.TryParse(v, out _remapAltC);
+                    else if (k == "RemapAltV") bool.TryParse(v, out _remapAltV);
+                    else if (k == "RemapCtrlAltCV") bool.TryParse(v, out _remapCtrlAltCV);
+                    else if (k == "RemapWinAltV") bool.TryParse(v, out _remapWinAltV);
                 }
-                return ms.ToArray();
             }
+            catch { }
+        }
+
+        private static void SaveConfig()
+        {
+            try
+            {
+                Directory.CreateDirectory(ConfigDir);
+                File.WriteAllLines(ConfigPath, new string[]
+                {
+                    "SoundEnabled=" + _soundEnabled,
+                    "Volume=" + _volume,
+                    "RemapCapsToCtrl=" + _remapCapsToCtrl,
+                    "RemapAltC=" + _remapAltC,
+                    "RemapAltV=" + _remapAltV,
+                    "RemapCtrlAltCV=" + _remapCtrlAltCV,
+                    "RemapWinAltV=" + _remapWinAltV
+                });
+            }
+            catch { }
         }
 
         private static byte[] LoadEmbeddedWav(string resourceName)
@@ -144,27 +175,82 @@ namespace KeyboardRemapApp
             }
         }
 
+        private static byte[] ScaleWavVolume(byte[] raw, int volumePercent)
+        {
+            if (raw == null || raw.Length <= 44) return raw;
+            byte[] copy = new byte[raw.Length];
+            Buffer.BlockCopy(raw, 0, copy, 0, raw.Length);
+            double scale = Math.Max(0.0, Math.Min(1.0, volumePercent / 100.0));
+            for (int i = 44; i + 1 < copy.Length; i += 2)
+            {
+                short sample = (short)(copy[i] | (copy[i + 1] << 8));
+                int scaled = (int)(sample * scale);
+                if (scaled > 32767) scaled = 32767;
+                else if (scaled < -32768) scaled = -32768;
+                copy[i] = (byte)(scaled & 0xFF);
+                copy[i + 1] = (byte)((scaled >> 8) & 0xFF);
+            }
+            return copy;
+        }
+
+        private static void FreeAudioHandles()
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                if (_keyHandles[i].IsAllocated) _keyHandles[i].Free();
+            }
+            if (_mouseLeftHandle.IsAllocated) _mouseLeftHandle.Free();
+            if (_mouseRightHandle.IsAllocated) _mouseRightHandle.Free();
+        }
+
+        private static void ApplyVolume()
+        {
+            FreeAudioHandles();
+            for (int i = 0; i < 4; i++)
+            {
+                _scaledKeyWavs[i] = ScaleWavVolume(_rawKeyWavs[i], _volume);
+                if (_scaledKeyWavs[i] != null)
+                    _keyHandles[i] = GCHandle.Alloc(_scaledKeyWavs[i], GCHandleType.Pinned);
+            }
+            _scaledMouseLeftWav = ScaleWavVolume(_rawMouseLeftWav, _volume);
+            if (_scaledMouseLeftWav != null)
+                _mouseLeftHandle = GCHandle.Alloc(_scaledMouseLeftWav, GCHandleType.Pinned);
+
+            _scaledMouseRightWav = ScaleWavVolume(_rawMouseRightWav, _volume);
+            if (_scaledMouseRightWav != null)
+                _mouseRightHandle = GCHandle.Alloc(_scaledMouseRightWav, GCHandleType.Pinned);
+        }
+
         private static void InitSounds()
         {
-            _keyWav = LoadEmbeddedWav("key.wav") ?? BuildClickWav(28, 320.0, 140.0, 0.55);
-            _mouseWav = LoadEmbeddedWav("mouse.wav") ?? BuildClickWav(20, 750.0, 210.0, 0.50);
-            _keyWavHandle = GCHandle.Alloc(_keyWav, GCHandleType.Pinned);
-            _mouseWavHandle = GCHandle.Alloc(_mouseWav, GCHandleType.Pinned);
+            for (int i = 0; i < 4; i++)
+            {
+                _rawKeyWavs[i] = LoadEmbeddedWav("key" + (i + 1) + ".wav");
+            }
+            _rawMouseLeftWav = LoadEmbeddedWav("mouse.wav");
+            _rawMouseRightWav = LoadEmbeddedWav("mouse_right.wav") ?? _rawMouseLeftWav;
+            ApplyVolume();
         }
 
         private static void PlayKeySound()
         {
-            if (_soundEnabled && _keyWavHandle.IsAllocated)
+            if (!_soundEnabled || _volume <= 0) return;
+            int idx = _rng.Next(4);
+            if (idx == _lastKeyIdx) idx = (idx + 1) % 4;
+            _lastKeyIdx = idx;
+            if (_keyHandles[idx].IsAllocated)
             {
-                PlaySound(_keyWavHandle.AddrOfPinnedObject(), IntPtr.Zero, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+                PlaySound(_keyHandles[idx].AddrOfPinnedObject(), IntPtr.Zero, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
             }
         }
 
-        private static void PlayMouseSound()
+        private static void PlayMouseSound(bool isRight)
         {
-            if (_soundEnabled && _mouseWavHandle.IsAllocated)
+            if (!_soundEnabled || _volume <= 0) return;
+            GCHandle h = isRight ? _mouseRightHandle : _mouseLeftHandle;
+            if (h.IsAllocated)
             {
-                PlaySound(_mouseWavHandle.AddrOfPinnedObject(), IntPtr.Zero, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+                PlaySound(h.AddrOfPinnedObject(), IntPtr.Zero, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
             }
         }
 
@@ -204,70 +290,33 @@ namespace KeyboardRemapApp
                 bool isUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP);
                 int vk = (int)kb.vkCode;
 
-                if (isDown)
-                {
-                    PlayKeySound();
-                }
+                if (isDown) PlayKeySound();
 
                 // 1. CapsLock -> Left Ctrl
-                if (vk == VK_CAPITAL)
+                if (_remapCapsToCtrl && vk == VK_CAPITAL)
                 {
-                    if (isDown)
-                    {
-                        _capsDown = true;
-                        SendKey((ushort)VK_LCONTROL, false);
-                        return (IntPtr)1;
-                    }
-                    if (isUp)
-                    {
-                        _capsDown = false;
-                        SendKey((ushort)VK_LCONTROL, true);
-                        return (IntPtr)1;
-                    }
+                    if (isDown) { _capsDown = true; SendKey((ushort)VK_LCONTROL, false); return (IntPtr)1; }
+                    if (isUp) { _capsDown = false; SendKey((ushort)VK_LCONTROL, true); return (IntPtr)1; }
                 }
 
                 // Track physical Win state
-                if (vk == VK_LWIN)
-                {
-                    if (isDown) _lWinDown = true;
-                    if (isUp) _lWinDown = false;
-                }
-                else if (vk == VK_RWIN)
-                {
-                    if (isDown) _rWinDown = true;
-                    if (isUp) _rWinDown = false;
-                }
+                if (vk == VK_LWIN) { if (isDown) _lWinDown = true; if (isUp) _lWinDown = false; }
+                else if (vk == VK_RWIN) { if (isDown) _rWinDown = true; if (isUp) _rWinDown = false; }
 
                 // Track physical Alt state
                 if (vk == VK_LMENU)
                 {
                     if (isDown) _lAltDown = true;
-                    if (isUp)
-                    {
-                        _lAltDown = false;
-                        if (_altConsumed)
-                        {
-                            _altConsumed = false;
-                            return (IntPtr)1;
-                        }
-                    }
+                    if (isUp) { _lAltDown = false; if (_altConsumed) { _altConsumed = false; return (IntPtr)1; } }
                 }
                 else if (vk == VK_RMENU)
                 {
                     if (isDown) _rAltDown = true;
-                    if (isUp)
-                    {
-                        _rAltDown = false;
-                        if (_altConsumed)
-                        {
-                            _altConsumed = false;
-                            return (IntPtr)1;
-                        }
-                    }
+                    if (isUp) { _rAltDown = false; if (_altConsumed) { _altConsumed = false; return (IntPtr)1; } }
                 }
 
                 // 2. Win + Alt + V -> clean Win + X
-                if ((_lWinDown || _rWinDown) && IsAltActive() && vk == VK_V)
+                if (_remapWinAltV && (_lWinDown || _rWinDown) && IsAltActive() && vk == VK_V)
                 {
                     if (isDown)
                     {
@@ -288,9 +337,8 @@ namespace KeyboardRemapApp
                     if (isUp) return (IntPtr)1;
                 }
 
-                // 3. CapsLock (Ctrl) + Alt + C -> clean Ctrl + Z (Undo)
-                //    CapsLock (Ctrl) + Alt + V -> clean Ctrl + X (Cut)
-                if (IsCtrlActive() && IsAltActive() && (vk == VK_C || vk == VK_V))
+                // 3. CapsLock (Ctrl) + Alt + C/V -> Ctrl+Z / Ctrl+X
+                if (_remapCtrlAltCV && IsCtrlActive() && IsAltActive() && (vk == VK_C || vk == VK_V))
                 {
                     ushort targetVk = (vk == VK_C) ? (ushort)VK_Z : (ushort)VK_X;
                     if (isDown)
@@ -312,7 +360,7 @@ namespace KeyboardRemapApp
                 }
 
                 // 4. Alt + C -> Z, Alt + V -> X
-                if (IsAltActive() && (vk == VK_C || vk == VK_V))
+                if (IsAltActive() && ((_remapAltC && vk == VK_C) || (_remapAltV && vk == VK_V)))
                 {
                     ushort targetVk = (vk == VK_C) ? (ushort)VK_Z : (ushort)VK_X;
                     if (isDown)
@@ -326,11 +374,7 @@ namespace KeyboardRemapApp
                         SendKey(targetVk, false);
                         return (IntPtr)1;
                     }
-                    if (isUp)
-                    {
-                        SendKey(targetVk, true);
-                        return (IntPtr)1;
-                    }
+                    if (isUp) { SendKey(targetVk, true); return (IntPtr)1; }
                 }
             }
             return CallNextHookEx(_hookID, nCode, wParam, lParam);
@@ -341,12 +385,79 @@ namespace KeyboardRemapApp
             if (nCode >= 0)
             {
                 int msg = wParam.ToInt32();
-                if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN)
-                {
-                    PlayMouseSound();
-                }
+                if (msg == WM_LBUTTONDOWN || msg == WM_MBUTTONDOWN) PlayMouseSound(false);
+                else if (msg == WM_RBUTTONDOWN) PlayMouseSound(true);
             }
             return CallNextHookEx(_mouseHookID, nCode, wParam, lParam);
+        }
+
+        private static void ShowSettingsWindow()
+        {
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                _settingsForm.BringToFront();
+                _settingsForm.Activate();
+                return;
+            }
+
+            Form f = new Form();
+            f.Text = "KeyboardRemap v2.0 — Pengaturan & Custom";
+            f.Size = new Size(430, 440);
+            f.FormBorderStyle = FormBorderStyle.FixedDialog;
+            f.MaximizeBox = false;
+            f.StartPosition = FormStartPosition.CenterScreen;
+            f.BackColor = Color.FromArgb(24, 24, 28);
+            f.ForeColor = Color.White;
+            f.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+
+            Label lblTitle = new Label { Text = "Pengaturan KeyboardRemap", Font = new Font("Segoe UI", 12, FontStyle.Bold), Location = new Point(20, 15), Size = new Size(380, 28) };
+            f.Controls.Add(lblTitle);
+
+            // Sound section
+            GroupBox grpSound = new GroupBox { Text = "Sound FX (Ketik & Mouse)", ForeColor = Color.FromArgb(192, 132, 252), Location = new Point(20, 52), Size = new Size(375, 115) };
+            CheckBox chkSound = new CheckBox { Text = "Aktifkan Efek Suara", Checked = _soundEnabled, ForeColor = Color.White, Location = new Point(15, 25), Size = new Size(180, 24) };
+            Label lblVol = new Label { Text = "Volume: " + _volume + "%", ForeColor = Color.LightGray, Location = new Point(15, 55), Size = new Size(100, 22) };
+            TrackBar trkVol = new TrackBar { Minimum = 0, Maximum = 100, Value = _volume, TickFrequency = 10, Location = new Point(115, 50), Size = new Size(180, 40) };
+            Button btnTest = new Button { Text = "Test", Location = new Point(300, 52), Size = new Size(60, 26), BackColor = Color.FromArgb(88, 28, 135), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+
+            chkSound.CheckedChanged += (s, e) => {
+                _soundEnabled = chkSound.Checked;
+                if (_traySoundItem != null) { _traySoundItem.Checked = _soundEnabled; _traySoundItem.Text = _soundEnabled ? "Sound Efek: ON" : "Sound Efek: OFF"; }
+            };
+            trkVol.Scroll += (s, e) => {
+                _volume = trkVol.Value;
+                lblVol.Text = "Volume: " + _volume + "%";
+                ApplyVolume();
+            };
+            btnTest.Click += (s, e) => { PlayKeySound(); };
+
+            grpSound.Controls.AddRange(new Control[] { chkSound, lblVol, trkVol, btnTest });
+            f.Controls.Add(grpSound);
+
+            // Remap rules section
+            GroupBox grpRemap = new GroupBox { Text = "Custom Mapping Tombol", ForeColor = Color.FromArgb(192, 132, 252), Location = new Point(20, 178), Size = new Size(375, 165) };
+            CheckBox chkCaps = new CheckBox { Text = "CapsLock  →  Ctrl (Copy/Paste/Select All)", Checked = _remapCapsToCtrl, ForeColor = Color.White, Location = new Point(15, 25), Size = new Size(340, 24) };
+            CheckBox chkAltC = new CheckBox { Text = "Alt + C  →  Z (Shift+Alt+C = Z Kapital)", Checked = _remapAltC, ForeColor = Color.White, Location = new Point(15, 52), Size = new Size(340, 24) };
+            CheckBox chkAltV = new CheckBox { Text = "Alt + V  →  X (Shift+Alt+V = X Kapital)", Checked = _remapAltV, ForeColor = Color.White, Location = new Point(15, 79), Size = new Size(340, 24) };
+            CheckBox chkCtrlAlt = new CheckBox { Text = "CapsLock + Alt + C/V  →  Ctrl+Z / Ctrl+X", Checked = _remapCtrlAltCV, ForeColor = Color.White, Location = new Point(15, 106), Size = new Size(340, 24) };
+            CheckBox chkWinAlt = new CheckBox { Text = "Win + Alt + V  →  Win + X (Power Menu)", Checked = _remapWinAltV, ForeColor = Color.White, Location = new Point(15, 133), Size = new Size(340, 24) };
+
+            chkCaps.CheckedChanged += (s, e) => _remapCapsToCtrl = chkCaps.Checked;
+            chkAltC.CheckedChanged += (s, e) => _remapAltC = chkAltC.Checked;
+            chkAltV.CheckedChanged += (s, e) => _remapAltV = chkAltV.Checked;
+            chkCtrlAlt.CheckedChanged += (s, e) => _remapCtrlAltCV = chkCtrlAlt.Checked;
+            chkWinAlt.CheckedChanged += (s, e) => _remapWinAltV = chkWinAlt.Checked;
+
+            grpRemap.Controls.AddRange(new Control[] { chkCaps, chkAltC, chkAltV, chkCtrlAlt, chkWinAlt });
+            f.Controls.Add(grpRemap);
+
+            Button btnSave = new Button { Text = "Simpan & Tutup", Location = new Point(145, 358), Size = new Size(135, 32), BackColor = Color.FromArgb(147, 51, 234), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
+            btnSave.Click += (s, e) => { SaveConfig(); f.Close(); };
+            f.Controls.Add(btnSave);
+
+            f.FormClosing += (s, e) => SaveConfig();
+            _settingsForm = f;
+            f.Show();
         }
 
         [STAThread]
@@ -355,14 +466,12 @@ namespace KeyboardRemapApp
             bool createdNew;
             using (Mutex mutex = new Mutex(true, "Global\\KeyboardRemapApp_SingleInstance", out createdNew))
             {
-                if (!createdNew)
-                {
-                    return; // Already running
-                }
+                if (!createdNew) return;
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
+                LoadConfig();
                 InitSounds();
 
                 using (Process curProcess = Process.GetCurrentProcess())
@@ -375,39 +484,33 @@ namespace KeyboardRemapApp
 
                 NotifyIcon notifyIcon = new NotifyIcon();
                 notifyIcon.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
-                notifyIcon.Text = "KeyboardRemap Aktif (CapsLock=Ctrl, Alt+C=Z, Alt+V=X)";
+                notifyIcon.Text = "KeyboardRemap v2.0 (Klik 2x untuk Pengaturan)";
                 notifyIcon.Visible = true;
+                notifyIcon.DoubleClick += (s, e) => ShowSettingsWindow();
 
                 ContextMenuStrip menu = new ContextMenuStrip();
-                menu.Items.Add("CapsLock = Ctrl").Enabled = false;
-                menu.Items.Add("Alt + C = Z | Alt + V = X").Enabled = false;
-                menu.Items.Add("CapsLock + Alt + C/V = Ctrl+Z / Ctrl+X").Enabled = false;
-                menu.Items.Add(new ToolStripSeparator());
-                ToolStripMenuItem soundItem = new ToolStripMenuItem("Sound Efek: ON");
-                soundItem.Checked = true;
-                soundItem.Click += (s, e) =>
+                ToolStripItem settingsItem = menu.Items.Add("⚙ Pengaturan & Custom...");
+                settingsItem.Click += (s, e) => ShowSettingsWindow();
+
+                _traySoundItem = new ToolStripMenuItem(_soundEnabled ? "Sound Efek: ON" : "Sound Efek: OFF");
+                _traySoundItem.Checked = _soundEnabled;
+                _traySoundItem.Click += (s, e) =>
                 {
                     _soundEnabled = !_soundEnabled;
-                    soundItem.Checked = _soundEnabled;
-                    soundItem.Text = _soundEnabled ? "Sound Efek: ON" : "Sound Efek: OFF";
+                    _traySoundItem.Checked = _soundEnabled;
+                    _traySoundItem.Text = _soundEnabled ? "Sound Efek: ON" : "Sound Efek: OFF";
+                    SaveConfig();
                 };
-                menu.Items.Add(soundItem);
+                menu.Items.Add(_traySoundItem);
                 menu.Items.Add(new ToolStripSeparator());
+
                 ToolStripItem exitItem = menu.Items.Add("Matikan Remap (Exit)");
                 exitItem.Click += (s, e) =>
                 {
-                    if (_hookID != IntPtr.Zero)
-                    {
-                        UnhookWindowsHookEx(_hookID);
-                        _hookID = IntPtr.Zero;
-                    }
-                    if (_mouseHookID != IntPtr.Zero)
-                    {
-                        UnhookWindowsHookEx(_mouseHookID);
-                        _mouseHookID = IntPtr.Zero;
-                    }
-                    if (_keyWavHandle.IsAllocated) _keyWavHandle.Free();
-                    if (_mouseWavHandle.IsAllocated) _mouseWavHandle.Free();
+                    SaveConfig();
+                    if (_hookID != IntPtr.Zero) { UnhookWindowsHookEx(_hookID); _hookID = IntPtr.Zero; }
+                    if (_mouseHookID != IntPtr.Zero) { UnhookWindowsHookEx(_mouseHookID); _mouseHookID = IntPtr.Zero; }
+                    FreeAudioHandles();
                     notifyIcon.Visible = false;
                     notifyIcon.Dispose();
                     Application.Exit();
