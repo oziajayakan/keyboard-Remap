@@ -77,6 +77,7 @@ namespace KeyboardRemapApp
         private static int _lastKeyIdx = -1;
 
         // Key states
+        private static bool[] _keyDown = new bool[256];
         private static bool _lAltDown = false;
         private static bool _rAltDown = false;
         private static bool _lWinDown = false;
@@ -290,7 +291,25 @@ namespace KeyboardRemapApp
                 bool isUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP);
                 int vk = (int)kb.vkCode;
 
-                if (isDown) PlayKeySound();
+                if (isDown)
+                {
+                    if (vk >= 0 && vk < 256)
+                    {
+                        if (!_keyDown[vk])
+                        {
+                            _keyDown[vk] = true;
+                            PlayKeySound();
+                        }
+                    }
+                    else
+                    {
+                        PlayKeySound();
+                    }
+                }
+                else if (isUp && vk >= 0 && vk < 256)
+                {
+                    _keyDown[vk] = false;
+                }
 
                 // 1. CapsLock -> Left Ctrl
                 if (_remapCapsToCtrl && vk == VK_CAPITAL)
