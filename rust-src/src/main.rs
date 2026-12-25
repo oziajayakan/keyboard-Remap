@@ -19,9 +19,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MAPVK_VK_TO_VSC,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, PM_REMOVE,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+    WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 const LLKHF_INJECTED: u32 = 0x10;
@@ -44,6 +45,7 @@ static KEY3_WAV: &[u8] = include_bytes!("../../keyboard-fix/key3.wav");
 static KEY4_WAV: &[u8] = include_bytes!("../../keyboard-fix/key4.wav");
 static MOUSE_LEFT_WAV: &[u8] = include_bytes!("../../keyboard-fix/mouse.wav");
 static MOUSE_RIGHT_WAV: &[u8] = include_bytes!("../../keyboard-fix/mouse_right.wav");
+static LOGO_PNG: &[u8] = include_bytes!("../../keyboard-fix/logo.png");
 
 #[derive(Clone, Serialize, Deserialize)]
 struct AppConfig {
@@ -504,19 +506,12 @@ impl eframe::App for SettingsApp {
 }
 
 fn load_tray_icon() -> TrayIconImg {
-    // Simple 16x16 white-on-black icon fallback for tray
-    let mut rgba = Vec::with_capacity(16 * 16 * 4);
-    for y in 0..16 {
-        for x in 0..16 {
-            let border = x == 0 || y == 0 || x == 15 || y == 15;
-            if border {
-                rgba.extend_from_slice(&[147, 51, 234, 255]);
-            } else {
-                rgba.extend_from_slice(&[24, 24, 28, 255]);
-            }
-        }
-    }
-    TrayIconImg::from_rgba(rgba, 16, 16).unwrap()
+    let img = image::load_from_memory(LOGO_PNG)
+        .expect("Failed to load logo.png")
+        .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    TrayIconImg::from_rgba(img.into_raw(), w, h).unwrap()
 }
 
 fn main() {
@@ -549,6 +544,13 @@ fn main() {
     loop {
         if SHOULD_EXIT.load(Ordering::Relaxed) {
             break;
+        }
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             if ev.id == id_settings {
