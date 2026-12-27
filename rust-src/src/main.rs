@@ -208,7 +208,10 @@ unsafe extern "system" fn keyboard_proc(n_code: i32, w_param: WPARAM, l_param: L
             st.key_down[vk as usize] = false;
         }
 
-        let cfg = CONFIG.get().unwrap().lock().unwrap().clone();
+        let cfg = match CONFIG.get().unwrap().try_lock() {
+            Ok(guard) => guard.clone(),
+            Err(_) => return CallNextHookEx(KEY_HOOK, n_code, w_param, l_param),
+        };
 
         // 1. CapsLock -> Left Ctrl
         if cfg.remap_caps_to_ctrl && vk == VK_CAPITAL {
@@ -684,6 +687,6 @@ fn main() {
             );
         }
 
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(10));
     }
 }
