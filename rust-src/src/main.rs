@@ -438,18 +438,19 @@ impl eframe::App for SettingsApp {
             ui.add_space(6.0);
 
             ui.group(|ui| {
-                ui.label(egui::RichText::new("⚡ Mapping Bawaan").strong());
-                changed |= ui.checkbox(&mut cfg.remap_caps_to_ctrl, "CapsLock → Ctrl").changed();
-                changed |= ui.checkbox(&mut cfg.remap_alt_c, "Alt + C → Z").changed();
-                changed |= ui.checkbox(&mut cfg.remap_alt_v, "Alt + V → X").changed();
-                changed |= ui.checkbox(&mut cfg.remap_ctrl_alt_cv, "CapsLock + Alt + C/V → Ctrl+Z / Ctrl+X").changed();
-                changed |= ui.checkbox(&mut cfg.remap_win_alt_v, "Win + Alt + V → Win + X").changed();
+                ui.label(egui::RichText::new("Mapping Bawaan").strong());
+                changed |= ui.checkbox(&mut cfg.remap_caps_to_ctrl, "CapsLock -> Ctrl").changed();
+                changed |= ui.checkbox(&mut cfg.remap_alt_c, "Alt + C -> Z").changed();
+                changed |= ui.checkbox(&mut cfg.remap_alt_v, "Alt + V -> X").changed();
+                changed |= ui.checkbox(&mut cfg.remap_ctrl_alt_cv, "CapsLock + Alt + C/V -> Ctrl+Z / Ctrl+X").changed();
+                changed |= ui.checkbox(&mut cfg.remap_win_alt_v, "Win + Alt + V -> Win + X").changed();
             });
 
             ui.add_space(6.0);
 
             ui.group(|ui| {
-                ui.label(egui::RichText::new("🛠 Custom Mapping Tombol (Atur Sendiri)").strong());
+                ui.label(egui::RichText::new("Custom Mapping Tombol (Atur Sendiri)").strong());
+                ui.label(egui::RichText::new("Tombol yg ditekan  ->  Berubah jadi tombol:").small().color(egui::Color32::LIGHT_GRAY));
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("src_key")
                         .selected_text(KEY_OPTIONS[self.src_idx].0)
@@ -459,7 +460,7 @@ impl eframe::App for SettingsApp {
                                 ui.selectable_value(&mut self.src_idx, i, *name);
                             }
                         });
-                    ui.label("→");
+                    ui.label("->");
                     egui::ComboBox::from_id_salt("dst_key")
                         .selected_text(KEY_OPTIONS[self.dst_idx].0)
                         .width(95.0)
@@ -485,7 +486,7 @@ impl eframe::App for SettingsApp {
                     entries.sort_by_key(|x| x.0);
                     for (s, d) in entries {
                         ui.horizontal(|ui| {
-                            ui.label(format!("{}  →  {}", key_name(s), key_name(d)));
+                            ui.label(format!("Tekan [{}]  ->  Jadi [{}]", key_name(s), key_name(d)));
                             if ui.small_button("Hapus").clicked() {
                                 to_remove = Some(s);
                             }
