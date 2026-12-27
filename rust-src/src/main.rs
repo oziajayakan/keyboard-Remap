@@ -448,12 +448,6 @@ const KEY_OPTIONS: &[(&str, u32)] = &[
     ("~", 0xC0), ("-", 0xBD), ("=", 0xBB),
 ];
 
-const DEAD_KEY_PRESETS: &[&str] = &[
-    "Space", "Enter", "Backspace", "Esc", "Del", "'", "Z", "X",
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "~",
-    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
-];
-
 fn key_name(vk: u32) -> String {
     KEY_OPTIONS.iter().find(|&&(_, v)| v == vk).map(|&(n, _)| n.to_string()).unwrap_or_else(|| format!("VK_{:#X}", vk))
 }
@@ -523,38 +517,35 @@ impl eframe::App for SettingsApp {
 
             ui.group(|ui| {
                 ui.label(egui::RichText::new("Custom Mapping Tombol (Atur Sendiri)").strong());
-                ui.columns(2, |cols| {
-                    // Kolom Kiri: Pilih kombo [Modifier] + [Tombol] -> [Jadi]
-                    cols[0].label(egui::RichText::new("Kombo: [Modifier] + [Tombol] -> [Jadi]:").small().color(egui::Color32::LIGHT_GRAY));
-                    cols[0].horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("mod_key")
-                            .selected_text(MOD_OPTIONS[self.mod_idx].0)
-                            .width(72.0)
-                            .show_ui(ui, |ui| {
-                                for (i, (name, _)) in MOD_OPTIONS.iter().enumerate() {
-                                    ui.selectable_value(&mut self.mod_idx, i, *name);
-                                }
-                            });
-                        ui.label("+");
-                        egui::ComboBox::from_id_salt("src_key")
-                            .selected_text(KEY_OPTIONS[self.src_idx].0)
-                            .width(65.0)
-                            .show_ui(ui, |ui| {
-                                for (i, (name, _)) in KEY_OPTIONS.iter().enumerate() {
-                                    ui.selectable_value(&mut self.src_idx, i, *name);
-                                }
-                            });
-                        ui.label("->");
-                        egui::ComboBox::from_id_salt("dst_key")
-                            .selected_text(KEY_OPTIONS[self.dst_idx].0)
-                            .width(72.0)
-                            .show_ui(ui, |ui| {
-                                for (i, (name, _)) in KEY_OPTIONS.iter().enumerate() {
-                                    ui.selectable_value(&mut self.dst_idx, i, *name);
-                                }
-                            });
-                    });
-                    if cols[0].button("+ Tambah Kombo").clicked() {
+                ui.label(egui::RichText::new("Kombo: [Modifier] + [Tombol] -> [Jadi]:").small().color(egui::Color32::LIGHT_GRAY));
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("mod_key")
+                        .selected_text(MOD_OPTIONS[self.mod_idx].0)
+                        .width(80.0)
+                        .show_ui(ui, |ui| {
+                            for (i, (name, _)) in MOD_OPTIONS.iter().enumerate() {
+                                ui.selectable_value(&mut self.mod_idx, i, *name);
+                            }
+                        });
+                    ui.label("+");
+                    egui::ComboBox::from_id_salt("src_key")
+                        .selected_text(KEY_OPTIONS[self.src_idx].0)
+                        .width(75.0)
+                        .show_ui(ui, |ui| {
+                            for (i, (name, _)) in KEY_OPTIONS.iter().enumerate() {
+                                ui.selectable_value(&mut self.src_idx, i, *name);
+                            }
+                        });
+                    ui.label("->");
+                    egui::ComboBox::from_id_salt("dst_key")
+                        .selected_text(KEY_OPTIONS[self.dst_idx].0)
+                        .width(85.0)
+                        .show_ui(ui, |ui| {
+                            for (i, (name, _)) in KEY_OPTIONS.iter().enumerate() {
+                                ui.selectable_value(&mut self.dst_idx, i, *name);
+                            }
+                        });
+                    if ui.button("+ Tambah").clicked() {
                         let m_vk = MOD_OPTIONS[self.mod_idx].1;
                         let s_vk = KEY_OPTIONS[self.src_idx].1;
                         let d_vk = KEY_OPTIONS[self.dst_idx].1;
@@ -566,56 +557,43 @@ impl eframe::App for SettingsApp {
                             }
                         }
                     }
-                    cols[0].add_space(4.0);
-                    let mut remove_combo_idx: Option<usize> = None;
-                    let mut to_remove_1to1: Option<u32> = None;
-                    egui::ScrollArea::vertical().id_salt("active_map_scroll").max_height(110.0).show(&mut cols[0], |ui| {
-                        for (idx, rule) in cfg.custom_combos.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                let label = if rule.mod_vk == 0 {
-                                    format!("[{}] -> [{}]", key_name(rule.src_vk), key_name(rule.dst_vk))
-                                } else {
-                                    format!("[{} + {}] -> [{}]", mod_name(rule.mod_vk), key_name(rule.src_vk), key_name(rule.dst_vk))
-                                };
-                                ui.label(label);
-                                if ui.small_button("Hapus").clicked() {
-                                    remove_combo_idx = Some(idx);
-                                }
-                            });
-                        }
-                        let mut entries: Vec<(u32, u32)> = cfg.custom_map.iter().map(|(&k, &v)| (k, v)).collect();
-                        entries.sort_by_key(|x| x.0);
-                        for (s, d) in entries {
-                            ui.horizontal(|ui| {
-                                ui.label(format!("[{}] -> [{}]", key_name(s), key_name(d)));
-                                if ui.small_button("Hapus").clicked() {
-                                    to_remove_1to1 = Some(s);
-                                }
-                            });
-                        }
-                    });
-                    if let Some(idx) = remove_combo_idx {
-                        cfg.custom_combos.remove(idx);
-                        changed = true;
-                    }
-                    if let Some(k) = to_remove_1to1 {
-                        cfg.custom_map.remove(&k);
-                        changed = true;
-                    }
-
-                    // Kolom Kanan: List korban tombol mati (klik untuk pilih tujuan)
-                    cols[1].label(egui::RichText::new("Korban Tombol Mati (Klik):").small().color(egui::Color32::from_rgb(248, 113, 113)));
-                    egui::ScrollArea::vertical().id_salt("dead_keys_scroll").max_height(155.0).show(&mut cols[1], |ui| {
-                        for &dead_name in DEAD_KEY_PRESETS {
-                            if let Some(idx) = KEY_OPTIONS.iter().position(|&(n, _)| n == dead_name) {
-                                let selected = self.dst_idx == idx;
-                                if ui.selectable_label(selected, dead_name).clicked() {
-                                    self.dst_idx = idx;
-                                }
-                            }
-                        }
-                    });
                 });
+                ui.add_space(4.0);
+                let mut remove_combo_idx: Option<usize> = None;
+                let mut to_remove_1to1: Option<u32> = None;
+                egui::ScrollArea::vertical().id_salt("active_map_scroll").max_height(110.0).show(ui, |ui| {
+                    for (idx, rule) in cfg.custom_combos.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let label = if rule.mod_vk == 0 {
+                                format!("[{}] -> [{}]", key_name(rule.src_vk), key_name(rule.dst_vk))
+                            } else {
+                                format!("[{} + {}] -> [{}]", mod_name(rule.mod_vk), key_name(rule.src_vk), key_name(rule.dst_vk))
+                            };
+                            ui.label(label);
+                            if ui.small_button("Hapus").clicked() {
+                                remove_combo_idx = Some(idx);
+                            }
+                        });
+                    }
+                    let mut entries: Vec<(u32, u32)> = cfg.custom_map.iter().map(|(&k, &v)| (k, v)).collect();
+                    entries.sort_by_key(|x| x.0);
+                    for (s, d) in entries {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("[{}] -> [{}]", key_name(s), key_name(d)));
+                            if ui.small_button("Hapus").clicked() {
+                                to_remove_1to1 = Some(s);
+                            }
+                        });
+                    }
+                });
+                if let Some(idx) = remove_combo_idx {
+                    cfg.custom_combos.remove(idx);
+                    changed = true;
+                }
+                if let Some(k) = to_remove_1to1 {
+                    cfg.custom_map.remove(&k);
+                    changed = true;
+                }
             });
 
             if changed {
@@ -694,7 +672,7 @@ fn main() {
         if SHOW_SETTINGS.swap(false, Ordering::Relaxed) {
             let opts = eframe::NativeOptions {
                 viewport: egui::ViewportBuilder::default()
-                    .with_inner_size([560.0, 500.0])
+                    .with_inner_size([440.0, 500.0])
                     .with_resizable(false),
                 ..Default::default()
             };
