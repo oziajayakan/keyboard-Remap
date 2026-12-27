@@ -27,6 +27,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const LLKHF_INJECTED: u32 = 0x10;
 const VK_CAPITAL: u32 = 0x14;
+const VK_SHIFT: i32 = 0x10;
+const VK_LSHIFT: u32 = 0xA0;
+const VK_RSHIFT: u32 = 0xA1;
 const VK_CONTROL: i32 = 0x11;
 const VK_LCONTROL: u32 = 0xA2;
 const VK_MENU: i32 = 0x12;
@@ -47,6 +50,13 @@ static MOUSE_LEFT_WAV: &[u8] = include_bytes!("../../keyboard-fix/mouse.wav");
 static MOUSE_RIGHT_WAV: &[u8] = include_bytes!("../../keyboard-fix/mouse_right.wav");
 static LOGO_PNG: &[u8] = include_bytes!("../../keyboard-fix/logo.png");
 
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct CustomComboRule {
+    mod_vk: u32, // 0 = Tanpa, VK_LCONTROL = Ctrl/Caps, VK_LMENU = Alt, VK_LSHIFT = Shift
+    src_vk: u32,
+    dst_vk: u32,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct AppConfig {
     sound_enabled: bool,
@@ -57,6 +67,8 @@ struct AppConfig {
     remap_ctrl_alt_cv: bool,
     remap_win_alt_v: bool,
     custom_map: HashMap<u32, u32>,
+    #[serde(default)]
+    custom_combos: Vec<CustomComboRule>,
 }
 
 impl Default for AppConfig {
@@ -70,6 +82,7 @@ impl Default for AppConfig {
             remap_ctrl_alt_cv: true,
             remap_win_alt_v: true,
             custom_map: HashMap::new(),
+            custom_combos: Vec::new(),
         }
     }
 }
@@ -142,6 +155,10 @@ fn is_ctrl_active(caps: bool) -> bool {
 
 fn is_alt_active(l_alt: bool, r_alt: bool) -> bool {
     l_alt || r_alt || unsafe { (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0 }
+}
+
+fn is_shift_active() -> bool {
+    unsafe { (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0 }
 }
 
 fn play_audio(ev: AudioEvent) {
@@ -295,7 +312,41 @@ unsafe extern "system" fn keyboard_proc(n_code: i32, w_param: WPARAM, l_param: L
             }
         }
 
-        // 5. Custom 1-to-1 Key Mapping
+        // 5. Custom Combo Mapping (e.g. Ctrl/Caps + B -> Space, Shift + Tab -> Backspace)
+        let shift_active = is_shift_active();
+        for rule in &cfg.custom_combos {
+            if vk == rule.src_vk {
+                let mod_ok = match rule.mod_vk {
+                    0 => true,
+                    VK_LCONTROL => ctrl_active,
+                    VK_LMENU => alt_active,
+                    VK_LSHIFT => shift_active,
+                    _ => false,
+                };
+                if mod_ok {
+                    if is_down {
+                        if rule.mod_vk == VK_LMENU && !st.alt_consumed {
+                            send_key(VK_LMENU, true);
+                            send_key(VK_RMENU, true);
+                            st.alt_consumed = true;
+                        } else if rule.mod_vk == VK_LCONTROL {
+                            send_key(VK_LCONTROL, true);
+                        } else if rule.mod_vk == VK_LSHIFT {
+                            send_key(VK_LSHIFT, true);
+                            send_key(VK_RSHIFT, true);
+                        }
+                        send_key(rule.dst_vk, false);
+                        return 1;
+                    }
+                    if is_up {
+                        send_key(rule.dst_vk, true);
+                        return 1;
+                    }
+                }
+            }
+        }
+
+        // 6. Custom 1-to-1 Key Mapping
         if let Some(&target_vk) = cfg.custom_map.get(&vk) {
             if is_down {
                 send_key(target_vk, false);
@@ -407,8 +458,20 @@ fn key_name(vk: u32) -> String {
     KEY_OPTIONS.iter().find(|&&(_, v)| v == vk).map(|&(n, _)| n.to_string()).unwrap_or_else(|| format!("VK_{:#X}", vk))
 }
 
+const MOD_OPTIONS: &[(&str, u32)] = &[
+    ("Tanpa", 0),
+    ("Ctrl/Caps", VK_LCONTROL),
+    ("Alt", VK_LMENU),
+    ("Shift", VK_LSHIFT),
+];
+
+fn mod_name(vk: u32) -> &'static str {
+    MOD_OPTIONS.iter().find(|&&(_, v)| v == vk).map(|&(n, _)| n).unwrap_or("Tanpa")
+}
+
 struct SettingsApp {
     cfg: Arc<Mutex<AppConfig>>,
+    mod_idx: usize,
     src_idx: usize,
     dst_idx: usize,
 }
@@ -461,12 +524,21 @@ impl eframe::App for SettingsApp {
             ui.group(|ui| {
                 ui.label(egui::RichText::new("Custom Mapping Tombol (Atur Sendiri)").strong());
                 ui.columns(2, |cols| {
-                    // Kolom Kiri: Pilih tombol pengganti -> tujuan & daftar aktif
-                    cols[0].label(egui::RichText::new("Tekan tombol -> Jadi tombol:").small().color(egui::Color32::LIGHT_GRAY));
+                    // Kolom Kiri: Pilih kombo [Modifier] + [Tombol] -> [Jadi]
+                    cols[0].label(egui::RichText::new("Kombo: [Modifier] + [Tombol] -> [Jadi]:").small().color(egui::Color32::LIGHT_GRAY));
                     cols[0].horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("mod_key")
+                            .selected_text(MOD_OPTIONS[self.mod_idx].0)
+                            .width(72.0)
+                            .show_ui(ui, |ui| {
+                                for (i, (name, _)) in MOD_OPTIONS.iter().enumerate() {
+                                    ui.selectable_value(&mut self.mod_idx, i, *name);
+                                }
+                            });
+                        ui.label("+");
                         egui::ComboBox::from_id_salt("src_key")
                             .selected_text(KEY_OPTIONS[self.src_idx].0)
-                            .width(78.0)
+                            .width(65.0)
                             .show_ui(ui, |ui| {
                                 for (i, (name, _)) in KEY_OPTIONS.iter().enumerate() {
                                     ui.selectable_value(&mut self.src_idx, i, *name);
@@ -475,36 +547,58 @@ impl eframe::App for SettingsApp {
                         ui.label("->");
                         egui::ComboBox::from_id_salt("dst_key")
                             .selected_text(KEY_OPTIONS[self.dst_idx].0)
-                            .width(78.0)
+                            .width(72.0)
                             .show_ui(ui, |ui| {
                                 for (i, (name, _)) in KEY_OPTIONS.iter().enumerate() {
                                     ui.selectable_value(&mut self.dst_idx, i, *name);
                                 }
                             });
                     });
-                    if cols[0].button("+ Tambah Mapping").clicked() {
+                    if cols[0].button("+ Tambah Kombo").clicked() {
+                        let m_vk = MOD_OPTIONS[self.mod_idx].1;
                         let s_vk = KEY_OPTIONS[self.src_idx].1;
                         let d_vk = KEY_OPTIONS[self.dst_idx].1;
-                        if s_vk != d_vk {
-                            cfg.custom_map.insert(s_vk, d_vk);
-                            changed = true;
+                        if m_vk != 0 || s_vk != d_vk {
+                            let rule = CustomComboRule { mod_vk: m_vk, src_vk: s_vk, dst_vk: d_vk };
+                            if !cfg.custom_combos.contains(&rule) {
+                                cfg.custom_combos.push(rule);
+                                changed = true;
+                            }
                         }
                     }
                     cols[0].add_space(4.0);
-                    let mut to_remove: Option<u32> = None;
+                    let mut remove_combo_idx: Option<usize> = None;
+                    let mut to_remove_1to1: Option<u32> = None;
                     egui::ScrollArea::vertical().id_salt("active_map_scroll").max_height(110.0).show(&mut cols[0], |ui| {
+                        for (idx, rule) in cfg.custom_combos.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let label = if rule.mod_vk == 0 {
+                                    format!("[{}] -> [{}]", key_name(rule.src_vk), key_name(rule.dst_vk))
+                                } else {
+                                    format!("[{} + {}] -> [{}]", mod_name(rule.mod_vk), key_name(rule.src_vk), key_name(rule.dst_vk))
+                                };
+                                ui.label(label);
+                                if ui.small_button("Hapus").clicked() {
+                                    remove_combo_idx = Some(idx);
+                                }
+                            });
+                        }
                         let mut entries: Vec<(u32, u32)> = cfg.custom_map.iter().map(|(&k, &v)| (k, v)).collect();
                         entries.sort_by_key(|x| x.0);
                         for (s, d) in entries {
                             ui.horizontal(|ui| {
                                 ui.label(format!("[{}] -> [{}]", key_name(s), key_name(d)));
                                 if ui.small_button("Hapus").clicked() {
-                                    to_remove = Some(s);
+                                    to_remove_1to1 = Some(s);
                                 }
                             });
                         }
                     });
-                    if let Some(k) = to_remove {
+                    if let Some(idx) = remove_combo_idx {
+                        cfg.custom_combos.remove(idx);
+                        changed = true;
+                    }
+                    if let Some(k) = to_remove_1to1 {
                         cfg.custom_map.remove(&k);
                         changed = true;
                     }
@@ -600,7 +694,7 @@ fn main() {
         if SHOW_SETTINGS.swap(false, Ordering::Relaxed) {
             let opts = eframe::NativeOptions {
                 viewport: egui::ViewportBuilder::default()
-                    .with_inner_size([520.0, 500.0])
+                    .with_inner_size([560.0, 500.0])
                     .with_resizable(false),
                 ..Default::default()
             };
@@ -608,7 +702,7 @@ fn main() {
             let _ = eframe::run_native(
                 "KeyboardRemap v3.0 — Pengaturan",
                 opts,
-                Box::new(move |_cc| Ok(Box::new(SettingsApp { cfg: cfg_clone, src_idx: 4, dst_idx: 0 }))),
+                Box::new(move |_cc| Ok(Box::new(SettingsApp { cfg: cfg_clone, mod_idx: 1, src_idx: 12, dst_idx: 0 }))),
             );
         }
 
